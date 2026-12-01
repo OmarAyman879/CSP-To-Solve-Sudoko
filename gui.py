@@ -1,5 +1,15 @@
 """
 gui.py
+------
+GUI for the Sudoku CSP Solver (Mode 1: AI solver visualization, Mode 2: user board
+input / interactive play & validation, plus Arc Consistency step/tree display).
+
+Library used:
+    tkinter   -> the GUI toolkit that ships with Python (windows, buttons, entries).
+    threading -> runs the (possibly slow) backtracking search in the background so
+                 the window does not freeze while the AI is thinking.
+    queue     -> a safe way for the background thread to hand its answer back.
+    time      -> measures how long each solving phase takes (for the report).
 """
 
 import queue
