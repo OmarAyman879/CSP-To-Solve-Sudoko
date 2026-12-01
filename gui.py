@@ -16,6 +16,9 @@ from algorithm import (
     generate_random_puzzle,
     is_solvable,
     solve_backtracking,
+    copy_board,
+    find_empty_cell,
+    is_valid_move,
 )
 
 
@@ -38,6 +41,69 @@ ANIMATION_DELAY_MS = 25
 # A single animation step: (row, col, value, kind) where kind is "ac" or "bt".
 Step = Tuple[int, int, int, str]
 
+# A hard puzzle can need millions of backtracking steps. Only the first MAX_TRACE_LINES lines
+# of the backtracking tree are written down; the counters keep counting every step.
+MAX_TRACE_LINES = 3000
+# Indentation stops growing after this depth so the tree lines do not become too wide.
+MAX_INDENT_DEPTH = 20
+
+
+def solve_backtracking_with_trace(board) -> Tuple[Optional[list], List[str], Dict[str, int]]:
+    """
+    Backtracking search that ALSO records its search tree (which digit was tried in which
+    cell, and where it hit a dead end). It follows the same idea as backtrack() in
+    algorithm.py: first empty cell, digits 1..9, undo on failure.
+    Return (solution_or_None, tree_lines, stats). stats has "placements" (digits tried),
+    "backtracks" (digits undone) and "truncated" (1 if the tree was cut at MAX_TRACE_LINES).
+    """
+    stats: Dict[str, int] = {"placements": 0, "backtracks": 0, "truncated": 0}
+    tree: List[str] = []
+
+    # A board that already breaks a rule cannot be solved (same check as solve_backtracking).
+    if board_has_conflict(board):
+        tree.append("The board already breaks a rule, so there is nothing to search.")
+        return None, tree, stats
+
+    work_board = copy_board(board)
+
+    def log(text: str) -> None:
+        """Add one line to the tree (until the limit is reached)."""
+        if len(tree) < MAX_TRACE_LINES:
+            tree.append(text)
+        else:
+            stats["truncated"] = 1
+
+    def search(depth: int) -> bool:
+        """Same recursion as backtrack(): one level of the tree per filled cell."""
+        cell = find_empty_cell(work_board)
+        if cell is None:
+            return True                      # no empty cell left: solved
+
+        row = cell[0]
+        col = cell[1]
+        indent = "   " * min(depth, MAX_INDENT_DEPTH)
+        name = "(" + str(row + 1) + "," + str(col + 1) + ")"   # shown 1-based like the GUI
+
+        for value in range(1, 10):
+            if is_valid_move(work_board, row, col, value):
+                work_board[row][col] = value
+                stats["placements"] += 1
+                log(indent + "|-- cell " + name + " = " + str(value) + "   [depth " + str(depth + 1) + "]")
+
+                if search(depth + 1):
+                    return True
+
+                work_board[row][col] = 0     # undo: this digit led to a dead end
+                stats["backtracks"] += 1
+
+        # Every digit failed here (or none was legal): go back to the previous cell.
+        log(indent + "`-- dead end at cell " + name + " -> backtrack")
+        return False
+
+    if search(0):
+        return work_board, tree, stats
+    return None, tree, stats
+
 
 class SudokuGUI:
     """GUI controller for interacting with SudokuGame and CSP/Backtracking solvers."""
@@ -56,6 +122,7 @@ class SudokuGUI:
         self.result_queue: "queue.Queue" = queue.Queue()  # backtracking thread -> GUI
         self.timing: Dict[str, float] = {}                # seconds for each solver phase
         self.last_trace_text: str = ""                    # last Arc Consistency tree as plain text
+        self.last_bt_text: str = ""                       # last Backtracking tree as plain text
 
         # --- Window --------------------------------------------------------
         self.root = tk.Tk()
@@ -167,7 +234,7 @@ class SudokuGUI:
         self.solve_button.pack(fill="x", padx=6, pady=3)
         self.clear_button = ttk.Button(solver_box, text="Clear board", command=self.clear_board)
         self.clear_button.pack(fill="x", padx=6, pady=3)
-        self.save_button = ttk.Button(solver_box, text="Save AC tree (.txt)", command=self.save_trace)
+        self.save_button = ttk.Button(solver_box, text="Save trees (.txt)", command=self.save_trace)
         self.save_button.pack(fill="x", padx=6, pady=3)
 
         # Buttons that must be disabled while the AI is working
@@ -183,21 +250,29 @@ class SudokuGUI:
             tk.Label(legend, text="\u25a0 " + text, fg=colour, anchor="w").pack(fill="x", padx=6)
 
         # ---------- Bottom: arc consistency trace + status ----------
-        trace_frame = ttk.LabelFrame(main_frame, text="Arc Consistency trace (rounds -> revisions)")
-        trace_frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
-        self.trace_text = tk.Text(trace_frame, height=10, width=95, wrap="none",
-                                  font=("Courier", 9), state="disabled")
-        scroll_y = ttk.Scrollbar(trace_frame, orient="vertical", command=self.trace_text.yview)
-        scroll_x = ttk.Scrollbar(trace_frame, orient="horizontal", command=self.trace_text.xview)
-        self.trace_text.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set)
-        self.trace_text.grid(row=0, column=0, sticky="nsew")
-        scroll_y.grid(row=0, column=1, sticky="ns")
-        scroll_x.grid(row=1, column=0, sticky="ew")
+        # Two tabs: the Arc Consistency tree and the Backtracking tree.
+        self.trace_notebook = ttk.Notebook(main_frame)
+        self.trace_notebook.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.trace_text = self._make_trace_tab("Arc Consistency tree (rounds -> revisions)")
         self.trace_text.tag_configure("round", font=("Courier", 9, "bold"), foreground="#8a2be2")
+        self.bt_text = self._make_trace_tab("Backtracking tree (digits tried, dead ends)")
 
         tk.Label(main_frame, textvariable=self.status_var, anchor="w", justify="left",
                  relief="sunken", padx=6, pady=3).grid(row=2, column=0, columnspan=2,
                                                        sticky="ew", pady=(8, 0))
+
+    def _make_trace_tab(self, title: str) -> tk.Text:
+        """Add a tab with a read-only Text widget (and scrollbars) to the trace notebook."""
+        frame = ttk.Frame(self.trace_notebook)
+        self.trace_notebook.add(frame, text=title)
+        text = tk.Text(frame, height=10, width=95, wrap="none", font=("Courier", 9), state="disabled")
+        scroll_y = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+        scroll_x = ttk.Scrollbar(frame, orient="horizontal", command=text.xview)
+        text.configure(yscrollcommand=scroll_y.set, xscrollcommand=scroll_x.set)
+        text.grid(row=0, column=0, sticky="nsew")
+        scroll_y.grid(row=0, column=1, sticky="ns")
+        scroll_x.grid(row=1, column=0, sticky="ew")
+        return text
 
     def _update_mode_widgets(self) -> None:
         """Show only the controls that belong to the current mode."""
@@ -381,8 +456,9 @@ class SudokuGUI:
 
         def worker() -> None:
             start = time.perf_counter()
-            solution = solve_backtracking(ac_board)
-            self.result_queue.put((solution, time.perf_counter() - start))
+            # Same search as solve_backtracking, but it also records the search tree.
+            solution, tree, stats = solve_backtracking_with_trace(ac_board)
+            self.result_queue.put((solution, time.perf_counter() - start, tree, stats))
 
         threading.Thread(target=worker, daemon=True).start()
         self.root.after(100, self._poll_backtracking)
@@ -390,12 +466,13 @@ class SudokuGUI:
     def _poll_backtracking(self) -> None:
         """Check (without blocking) whether the background thread has an answer yet."""
         try:
-            solution, elapsed = self.result_queue.get_nowait()
+            solution, elapsed, tree, stats = self.result_queue.get_nowait()
         except queue.Empty:
             self.root.after(100, self._poll_backtracking)   # not ready, look again soon
             return
 
         self.timing["bt"] = elapsed
+        self._show_backtracking_trace(tree, stats)
         if solution is None:
             messagebox.showerror("No solution", "Backtracking could not solve this board.")
             self._set_status("Backtracking found no solution.")
@@ -555,10 +632,13 @@ class SudokuGUI:
     # ------------------------------------------------------------------
 
     def _clear_trace(self) -> None:
-        """Empty the trace window."""
-        self.trace_text.configure(state="normal")
-        self.trace_text.delete("1.0", "end")
-        self.trace_text.configure(state="disabled")
+        """Empty both trace windows (Arc Consistency tree and Backtracking tree)."""
+        for widget in (self.trace_text, self.bt_text):
+            widget.configure(state="normal")
+            widget.delete("1.0", "end")
+            widget.configure(state="disabled")
+        self.last_trace_text = ""
+        self.last_bt_text = ""
 
     def _show_trace(self, trace: List[str]) -> None:
         """
@@ -587,18 +667,44 @@ class SudokuGUI:
         print(self.last_trace_text)
         print("================================\n")
 
+    def _show_backtracking_trace(self, tree: List[str], stats: dict) -> None:
+        """
+        Display the backtracking search tree: one line per digit tried (indented by depth)
+        and one line for every dead end. Also print it in the terminal and keep it for saving.
+        """
+        summary = ("Digits tried: " + str(stats["placements"]) + "   |   Backtracks (undone digits): "
+                   + str(stats["backtracks"]))
+        lines = [summary] + tree
+        if stats["truncated"]:
+            lines.append("... tree cut after " + str(len(tree)) + " lines (the search kept going; "
+                         "the counters above include every step).")
+
+        self.bt_text.configure(state="normal")
+        self.bt_text.delete("1.0", "end")
+        self.bt_text.insert("end", "\n".join(lines) + "\n")
+        self.bt_text.configure(state="disabled")
+        self.trace_notebook.select(1)        # jump to the Backtracking tab
+
+        self.last_bt_text = "\n".join(lines)
+        print("\n===== Backtracking tree =====")
+        print(self.last_bt_text)
+        print("=============================\n")
+
     def save_trace(self) -> None:
-        """Save the last Arc Consistency tree to a .txt file chosen by the user."""
-        if not self.last_trace_text:
-            messagebox.showinfo("No trace", "Run Arc Consistency first, then save the tree.")
+        """Save the last Arc Consistency tree and Backtracking tree to a .txt file chosen by the user."""
+        if not self.last_trace_text and not self.last_bt_text:
+            messagebox.showinfo("No trace", "Run Arc Consistency or Solve first, then save the trees.")
             return
         path = filedialog.asksaveasfilename(defaultextension=".txt",
                                             filetypes=[("Text file", "*.txt")],
-                                            initialfile="arc_consistency_tree.txt")
+                                            initialfile="sudoku_trees.txt")
         if path:
             with open(path, "w", encoding="utf-8") as file:
-                file.write(self.last_trace_text + "\n")
-            self._set_status("Arc consistency tree saved to " + path)
+                if self.last_trace_text:
+                    file.write("===== Arc Consistency tree =====\n" + self.last_trace_text + "\n\n")
+                if self.last_bt_text:
+                    file.write("===== Backtracking tree =====\n" + self.last_bt_text + "\n")
+            self._set_status("Trees saved to " + path)
 
     # ------------------------------------------------------------------
 
