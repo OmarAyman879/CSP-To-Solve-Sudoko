@@ -1,5 +1,8 @@
 """
 gui.py
+------
+GUI for the Sudoku CSP Solver (Mode 1: AI solver visualization, Mode 2: user board
+input / interactive play & validation, plus Arc Consistency step/tree display).
 """
 
 import queue
