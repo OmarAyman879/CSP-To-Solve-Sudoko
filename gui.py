@@ -1,6 +1,5 @@
 """
 gui.py
-------
 """
 
 import queue
