@@ -6,7 +6,7 @@ import queue
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Tuple
 
 from game import SudokuGame, create_empty_board
@@ -55,6 +55,7 @@ class SudokuGUI:
         self.cell_kind: Dict[Tuple[int, int], str] = {}
         self.result_queue: "queue.Queue" = queue.Queue()  # backtracking thread -> GUI
         self.timing: Dict[str, float] = {}                # seconds for each solver phase
+        self.last_trace_text: str = ""                    # last Arc Consistency tree as plain text
 
         # --- Window --------------------------------------------------------
         self.root = tk.Tk()
@@ -166,6 +167,8 @@ class SudokuGUI:
         self.solve_button.pack(fill="x", padx=6, pady=3)
         self.clear_button = ttk.Button(solver_box, text="Clear board", command=self.clear_board)
         self.clear_button.pack(fill="x", padx=6, pady=3)
+        self.save_button = ttk.Button(solver_box, text="Save AC tree (.txt)", command=self.save_trace)
+        self.save_button.pack(fill="x", padx=6, pady=3)
 
         # Buttons that must be disabled while the AI is working
         self.buttons = [self.new_button, self.validate_button, self.ac_button,
@@ -564,15 +567,40 @@ class SudokuGUI:
         """
         self.trace_text.configure(state="normal")
         self.trace_text.delete("1.0", "end")
+        tree_lines: List[str] = []          # the same tree as plain text (for printing / saving)
         for line in trace:
             if line.startswith("---"):
-                self.trace_text.insert("end", line.strip("- ").strip() + "\n", "round")
+                text = line.strip("- ").strip()
+                self.trace_text.insert("end", text + "\n", "round")
             elif line.startswith("Revise"):
-                self.trace_text.insert("end", "   |-- " + line + "\n")
+                text = "   |-- " + line
+                self.trace_text.insert("end", text + "\n")
             else:
-                self.trace_text.insert("end", "   `-- " + line + "\n")
+                text = "   `-- " + line
+                self.trace_text.insert("end", text + "\n")
+            tree_lines.append(text)
         self.trace_text.configure(state="disabled")
 
+        # Keep the plain-text tree and also print it in the terminal.
+        self.last_trace_text = "\n".join(tree_lines)
+        print("\n===== Arc Consistency tree =====")
+        print(self.last_trace_text)
+        print("================================\n")
+
+    def save_trace(self) -> None:
+        """Save the last Arc Consistency tree to a .txt file chosen by the user."""
+        if not self.last_trace_text:
+            messagebox.showinfo("No trace", "Run Arc Consistency first, then save the tree.")
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".txt",
+                                            filetypes=[("Text file", "*.txt")],
+                                            initialfile="arc_consistency_tree.txt")
+        if path:
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(self.last_trace_text + "\n")
+            self._set_status("Arc consistency tree saved to " + path)
+
+    # ------------------------------------------------------------------
 
     def run(self) -> None:
         """Start the GUI main event loop."""
